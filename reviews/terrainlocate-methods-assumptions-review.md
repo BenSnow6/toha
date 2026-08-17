@@ -1,7 +1,9 @@
 # Review: *TerrainLocate 1.0 — A Deterministic Retrieval-and-Verification Cascade for Global Geolocation of Photographed 3D-Printed Terrain Reliefs*
 
 **Review scope:** methods and assumptions, with a source-code audit of the supplied
-`TerrainLocate-1.0.0` release and the six supplied intermediate diagnostic images.
+`TerrainLocate-1.0.0` release, the six supplied intermediate diagnostic images, and
+empirical spot-checks of both global descriptors on downloaded samples of public
+coastline and elevation data (§5; scripts and raw outputs in `reviews/experiments/`).
 **Reviewed:** 17 August 2026.
 
 ---
@@ -22,6 +24,18 @@ assumptions register. The highest-risk items are: the coastal-probability satura
 parallax handling, the treatment of correlated DEM products as independent evidence, and the
 hand-tuned probability transform presented alongside a contract that demands exactly three
 ranked answers.
+
+This revision adds empirical spot-checks that run the release's own descriptor code on real
+downloaded coastline and elevation samples (§5). The headline result: **both global descriptors
+are robust but only weakly selective, and the run's retrieval scores are statistically
+indistinguishable from impostor scores.** Roughly a third of matches between *unrelated* 16 km
+coastline fragments reach the finalists' raw retrieval level (~0.73), 99% clear the 0.38
+"health-test" threshold, and 34% of unrelated 50 km terrain crops exceed the 0.9864 "terrain
+invariant" similarity reported for the finalists in Table 8. Worse, at every tested scale a
+perturbed copy of the *same* coastline fragment scores lower than the best unrelated impostor,
+so cosine retrieval cannot in general rank the true region near the top — the entire evidential
+burden falls on structural verification. This sharpens, and in part supersedes, the qualitative
+"generic arc" concern in the original paper.
 
 The paper is fit for its stated diagnostic purpose. It should not be read — and to its credit does
 not ask to be read — as evidence that the system localises anything correctly.
@@ -124,9 +138,10 @@ fix in severity ordering, because it biases *what is searched*, not just what is
 Suppressing high frequencies buys robustness to DEM generalisation and print smoothing at a known
 cost: generic smooth arcs match everywhere. The run illustrates this — 1,200 coastline clusters
 with best scores ≈ 0.73 and finalists on three continents. The paper draws the right conclusion
-(add ordered partial-curve verification), but the descriptor's selectivity is never measured. A
-one-figure experiment — distribution of descriptor cosine similarity between random unrelated
-GSHHG fragments — would tell the reader how much of the 0.73 is signal.
+(add ordered partial-curve verification), but the descriptor's selectivity is never measured.
+**This review measured it (§5.1): essentially none of the 0.73 is signal.** The impostor score
+distribution at small fragment scales reaches and exceeds the finalists' retrieval level, and the
+descriptor's robustness–selectivity margin is negative at every tested scale.
 
 ### A6. Similarity transform with isotropic scale *(implicit, eq. 22)*
 The SVD fit allows rotation, reflection, and one scale factor. A print stretched anisotropically
@@ -191,7 +206,106 @@ used to *suppress* this, but the assumption that suppression suffices is unteste
 
 ---
 
-## 5. The case study (§10) — appropriate use, two additions requested
+## 5. Empirical spot-checks on downloaded public-data samples
+
+The original version of this review asked for two experiments the paper does not contain:
+selectivity baselines for the 143-D coastline descriptor and the 99-D terrain descriptor. Both
+have now been run, using the release's own code verbatim (`curve_descriptor`,
+`similarity_transform`, `preprocess_dem_patch`, `terrain_descriptors_batch`), with fragment
+extraction and crop acceptance mirroring `index/coast.py` and `index/terrain.py` (arc-length
+fragments with stride L/4 and 32 samples; land fraction ≥ 1.5 %, relief ≥ 12 m,
+2nd–98th-percentile normalisation). Scripts and raw outputs are in `reviews/experiments/`.
+
+**Data substitutes.** The GSHHG and NOAA hosts were unreachable from the review environment, so
+the coastline sample is Natural Earth 10m (216,449 fragments at 16 km, 48,198 at 64 km, 10,471 at
+256 km), and the terrain sample is Mapzen Terrarium tiles fetched from the same AWS bucket the
+release itself queries during fine verification (351 accepted 50 km crops, 369 accepted 250 km
+crops, at globally random land locations). Caveats from these substitutions are in §5.3.
+
+### 5.1 Coastline descriptor: robust, but with a *negative* robustness–selectivity margin
+
+For each scale: cosine similarity between unrelated fragment pairs (centroids > 500 km apart),
+the best impostor (nearest neighbour excluding everything within max(4L, 300 km)) for 200 random
+queries, the corresponding wrong-match retrieval score Scoast = cos · exp(−3·rmse) ·
+(0.65 + 0.35·w) using the run's hypothesis weight w ≈ 0.355, and the similarity of each query to
+a perturbed copy of itself (coordinate smoothing at 3 % of arc length + 1 % jitter +
+re-resampling, simulating DEM generalisation and print smoothing).
+
+| Scale | Unrelated-pair cosine (median / p99) | Impostor NN cosine (median) | Perturbed-self cosine (median) | Impostor Scoast (median / max) | Impostors ≥ 0.73 | Impostors ≥ 0.38 |
+|---|---|---|---|---|---|---|
+| 16 km | 0.972 / 0.99999 | **0.9998** | 0.998 | 0.69 / 0.77 | **31.5 %** | **99 %** |
+| 64 km | 0.889 / 0.9995 | **0.996** | 0.991 | 0.52 / 0.75 | 1.5 % | 86.5 % |
+| 256 km | 0.848 / 0.997 | **0.992** | 0.981 | 0.45 / 0.70 | 0 % | 66.5 % |
+
+Four consequences:
+
+1. **The robustness claim of §5.2 is true but incomplete.** The descriptor is indeed stable
+   under generalisation-like perturbation (median self-similarity 0.98–0.998). But at *every*
+   tested scale the median perturbed-true similarity is **below** the median best-impostor
+   similarity. In a bank of even this modest size, the true region does not in general reach the
+   top of the cosine ranking; against the release's 1.99-million-entry GSHHG bank the situation
+   can only be worse. Cosine retrieval here is a generous proposal mechanism, not a ranking —
+   which makes the paper's decision to retrieve 1,200 clusters defensible, and any evidential
+   reading of retrieval scores indefensible.
+2. **The run's retrieval scores are impostor-level.** The finalists' raw retrieval scores
+   (0.732–0.738) sit inside the impostor Scoast distribution at small scales (31.5 % of pure
+   wrong-matches reach 0.73 at 16 km). They are also exactly the arithmetic ceiling of the
+   terrain branch for a near-saturated descriptor: Sterrain·(0.60 + 0.40·0.355) ≈ 0.99 × 0.742 ≈
+   0.735 — and 28 of the run's 30 shortlisted representatives came from the terrain branch.
+   The vote-boosted R′ values of Table 7 (0.82–0.85) therefore amplify noise, which strengthens
+   the case (A9, §11.3) for keeping retrieval support out of final ranking entirely.
+3. **The 0.38 health thresholds are ineffective.** 99 % of 16 km impostors and 86.5 % of 64 km
+   impostors exceed a retrieval score of 0.38, so the "best coastline retrieval score below
+   0.38" branch of the §3.2 health test can essentially never fire; the coastal-probability
+   threshold (0.38) is equally toothless given the saturation defect of A4. The mandatory-fallback
+   logic is in practice governed by the cluster-count test alone.
+4. **The SVD fit is where the discrimination lives.** Impostor cosine is near 1.0, but the fit
+   error pushes median impostor Scoast down to 0.45–0.69 — the exp(−3e) term does real work,
+   and it is the only part of the retrieval score that does. This supports recommendation 5
+   (ordered partial-curve verification): strengthening the *fit*, not the descriptor, is the
+   productive direction.
+
+### 5.2 Terrain descriptor: the finalists' "terrain invariant" scores are baseline-level
+
+For unrelated real-DEM crops passing the release's own acceptance filters:
+
+| Width | n | Unrelated-pair cosine (median / p90 / p99) | Pairs ≥ 0.9864 | rot90 self-cosine (median) |
+|---|---|---|---|---|
+| 50 km | 351 | 0.976 / 0.995 / 0.998 | **34.2 %** | 1.000 |
+| 250 km | 369 | 0.939 / 0.993 / 0.998 | 22.1 % | 1.000 |
+
+The finalists' "terrain invariant" similarities in Table 8 (0.9864–0.9897) are exceeded by a
+third of *random unrelated* 50 km crop pairs. Within a sample of only 351 crops, the median
+nearest-neighbour similarity is already 0.998; against the release's 1.65-million-entry index,
+essentially every query has thousands of ≥ 0.99 matches. The Table 8 row is therefore not
+evidence about the finalists at all, and the paper should say so where Table 8 is introduced.
+The structural cause is visible in the descriptor's composition: 19 of 99 dimensions are
+quantiles and area fractions with heavy cross-crop correlation, and the polar-harmonic
+magnitudes of low-pass 32 × 32 elevation share most of their energy in the low orders.
+
+Two positives: the claimed rotation invariance is numerically confirmed (rot90 self-similarity
+median 1.000, minimum 0.99999975 at 50 km), and the acceptance filters behave as documented.
+One edge case surfaced: a single 250 km crop produced an all-zero descriptor after
+normalisation (rot90 self-cosine 0.0) — `unit_rows`' epsilon guard silently emits a zero vector
+that would never match anything; worth an explicit guard or log line in `index/terrain.py`.
+
+### 5.3 Caveats on the substitutions
+
+Natural Earth 10m is more generalised than GSHHG intermediate, which inflates small-scale
+similarity: the 16 km row is pessimistic for GSHHG, and the 64/256 km rows transfer better.
+Terrarium differs from ETOPO 2022 in lineage and effective resolution at these zooms. Sample
+sizes (200 queries per scale, ~350 crops per width) bound the tails, not the extremes, of the
+distributions — which only understates the impostor problem at index scale. Finally, the
+perturbation model (smoothing + jitter) is *milder* than a real photo-derived query curve, whose
+segmentation error the run itself demonstrates; real robustness–selectivity margins are
+therefore likely worse than measured, not better. None of these caveats plausibly reverses the
+sign of any §5.1/§5.2 conclusion, but all four are reasons the paper should re-run these
+baselines on its actual GSHHG/ETOPO indices — the marginal cost is minutes once the indices
+exist.
+
+---
+
+## 6. The case study (§10) — appropriate use, two additions requested
 
 Treating the single run as diagnostic rather than as an accuracy claim is correct, and the
 failure taxonomy (evidence failure vs software-contract failure, §11.3) is the strongest part of
@@ -211,7 +325,7 @@ figure is the artefact.
 
 ---
 
-## 6. Evaluation requirements (§12) — sound, two gaps
+## 7. Evaluation requirements (§12) — sound, two gaps
 
 The proposed protocol (geographically disjoint physical prints, Recall@K, normalised centre
 distance, scale error, stratified reporting, risk–coverage with held-out fitting) is the right
@@ -227,9 +341,14 @@ one, and the synthetic-to-real ladder is well ordered. Two gaps:
 
 ---
 
-## 7. Prioritised recommendations
+## 8. Prioritised recommendations
 
 Reordering §13 by expected value per unit effort:
+
+0. **Publish selectivity baselines for both descriptors** — the §5 experiments took minutes on
+   substitute data; on the real indices they are nearly free, and they change how every score in
+   the paper should be read. Report impostor score distributions next to any retrieval score, and
+   re-derive the health-test thresholds (currently ineffective, §5.1 point 3) from them.
 
 1. **Fix the rank/probability contract** (one scalar for ordering, mass, and validation) — small,
    removes a total-loss failure mode. Include the reordered §10.4 numbers in the revision.
@@ -247,7 +366,7 @@ Reordering §13 by expected value per unit effort:
 
 ---
 
-## 8. Smaller editorial points
+## 9. Smaller editorial points
 
 - Eq. (21): fix the N⁻² exponent (see §2 above).
 - §3.1 says ten whole-terrain scales; Table 4 lists ten widths — consistent — but §5.1's eight
@@ -263,12 +382,16 @@ Reordering §13 by expected value per unit effort:
 
 ---
 
-## 9. Conclusion
+## 10. Conclusion
 
 As an implementation-faithful audit, the paper succeeds: I could not find a checked claim that
 misrepresents the code, and the two central negative findings are exactly reproducible from the
 release source. As a methods contribution, the system is a competent handcrafted cascade whose
 real risks live in its implicit assumptions — saturating evidence proxies, single-plane geometry,
 correlated "independent" verifiers, and a forced-three-answer contract — more than in its
-equations. The revision effort should go to the assumptions register and the evaluation protocol
-rather than to new components.
+equations. The empirical spot-checks of §5 convert the largest of those risks from suspicion to
+measurement: both global descriptors are robust but so weakly selective that retrieval scores —
+including every retrieval-derived number in Tables 7 and 8 — carry essentially no geographic
+evidence, and the system's credibility rests entirely on its structural verification stages and
+its willingness to abstain. The revision effort should go to the assumptions register, the
+selectivity baselines, and the evaluation protocol rather than to new components.
